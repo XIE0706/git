@@ -1,0 +1,13 @@
+# Visual Studio 缓存、个人配置和编译结果
+.vs/
+build/
+x64/
+Debug/
+Release/
+*.user
+*.suo
+*.pdb
+*.obj.tmp
+*.exe
+*.ppm
+# 展品也使用 .obj 扩展名，所以不在整个目录中忽略 *.obj。
