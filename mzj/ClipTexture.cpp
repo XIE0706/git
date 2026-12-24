@@ -4,7 +4,9 @@
 namespace museum {
 // 模块负责人：毛子荐。相交边上的位置、UV、法线共用同一个 t，法线在着色前归一化。
 Vertex interpolate(const Vertex& a, const Vertex& b, float t) {
-    return {a.pos*(1-t)+b.pos*t, a.uv*(1-t)+b.uv*t, a.normal*(1-t)+b.normal*t};
+    return {a.pos*(1-t)+b.pos*t, a.uv*(1-t)+b.uv*t, a.normal*(1-t)+b.normal*t,
+            {a.lighting.matte*(1-t)+b.lighting.matte*t,
+             a.lighting.specular*(1-t)+b.lighting.specular*t}};
 }
 
 // 电脑逐个平面裁剪多边形。每条边 A→B 的两端若一内一外，就保留交点 Q。
@@ -61,6 +63,7 @@ void logEdge(const Frame& f) {
 Vec3 texture(int material, Vec2 uv) {
     const float u=uv.x, v=uv.y;
     const Vec3 gold{.94f,.58f,.20f}, jade{.025f,.19f,.17f}, ivory{.98f,.86f,.62f};
+    if (material==8) return {.53f,.26f,.095f}; // B 区挡光展台
     auto fract=[](float x){ return x-std::floor(x); };
     if (material==3) {
         float x=fract(24*u), y=fract(15*v);
