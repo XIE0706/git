@@ -44,10 +44,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="shared\Museum.h" />
+    <ClInclude Include="shared\RasterTools.h" />
     <ClCompile Include="app\Main.cpp" />
+    <ClCompile Include="app\ShadowCheck.cpp" />
     <ClCompile Include="Camera.cpp" />
     <ClCompile Include="ClipTexture.cpp" />
     <ClCompile Include="Raster.cpp" />
+    <ClCompile Include="Shadow.cpp" />
     <!-- 同一个接口只编译一个版本。队友文件放好后，重新打开解决方案。 -->
     <ClCompile Include="demo\Scene.cpp" Condition="!Exists('..\yxj\Scene.cpp')" />
     <ClCompile Include="..\yxj\Scene.cpp" Condition="Exists('..\yxj\Scene.cpp')" />

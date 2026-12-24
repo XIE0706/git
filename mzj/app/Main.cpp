@@ -6,27 +6,83 @@
 
 using namespace museum;
 
+int checkShadow(Frame& f);
+
 namespace {
-Frame frame;
-Pixels pixels;
-float route = 1, advance = 0;
-bool playing = false, showMap = true;
-ULONGLONG previousTime = 0;
+Frame frame;//当前帧的场景和相机信息
+Pixels pixels;//存储渲染后的像素信息
+float route = 1, advance = 0;//route:相机在漫游路线中的位置 advance：相机额外前进或后退的偏移量
+bool playing = false, showMap = true;//是否在自动漫游/显示小地图
+bool showDepth=false, blockerMoved=false;
+Vec3 initialLight{};
+ULONGLONG previousTime = 0;//上一次更新时间
+
+const char* modeName(ShadingMode mode) {
+    if (mode==ShadingMode::Flat) return "Flat";
+    if (mode==ShadingMode::Gouraud) return "Gouraud";
+    return "Phong";
+}
+
+void toggleBlocker() {
+    if (moveBlocker(frame,blockerMoved ? -blockerShift : blockerShift))
+        blockerMoved=!blockerMoved;
+    else std::cout << "场景中未找到挡光台（材质 8）。\n";
+}
+
+// 仅给屏幕加四条短线，保留 P 点和附近的原始像素。按 M 可隐藏。
+void markReceiver(const ReceiverProbe& p) {
+    const int x=int(p.screen.x), y=int(p.screen.y);
+    if (!p.visible || x<10 || y<10 || x>=W-10 || y>=H-10) return;
+    for (int sign : {-1,1}) for (int d=5;d<=9;++d) for (int i=-1;i<=1;++i) {
+        unsigned color=i==0 ? 0xffdd63u : 0x172328u;
+        pixels[(y+i)*W+x+sign*d]=color;
+        pixels[(y+sign*d)*W+x+i]=color;
+    }
+}
 
 // 一个程序只有这个入口文件。组员各自实现 Museum.h 中的函数。
+//更新相机并渲染画面
 void refresh(HWND window, bool printLog) {
     frame.camera = cameraAt(route,advance);
-    rasterize(frame,pixels);
-    if (showMap) drawMap(pixels,frame.camera);
-    if (printLog) logEdge(frame);
+    updateShadowMap(frame); // 每帧只检查一次，脏图才重建
+    ReceiverProbe probe;
+    if (showDepth) drawShadowMap(frame.shadowMap,pixels);
+    else {
+        rasterize(frame,pixels,route==2 && (printLog || showMap) ? &probe : nullptr);
+        if (showMap) {
+            drawMap(pixels,frame.camera);
+            if (probe.visible) markReceiver(probe);
+        }
+    }
+    if (printLog) {
+        const std::string name=modeName(frame.mode);
+        std::wstring title=L"展厅  |  ";
+        title+=showDepth ? L"灯光深度" : std::wstring(name.begin(),name.end());
+        title+=L"  |  1–3 定位   F 着色   B 挡光台   方向键 移灯   D 深度   空格 漫游";
+        SetWindowTextW(window,title.c_str());
+        const Vec3 l=frame.scene.light;
+        std::cout << "\n" << name << "  light=(" << l.x << "," << l.y << "," << l.z
+                  << ")  blockerOffset=" << (blockerMoved ? blockerShift : 0.f)
+                  << "  shadowVersion=" << frame.shadowMap.version
+                  << "  updateTimeMs=" << frame.shadowMap.updateTimeMs << "\n";
+        if (route==1 && !showDepth) logEdge(frame);
+        if (route==2 && !showDepth) logReceiver(frame,probe);
+        std::cout << std::flush;
+    }
     InvalidateRect(window,nullptr,FALSE);
 }
 
+//处理键盘操作
 void pressKey(HWND window, WPARAM key) {
     if (key>='0' && key<='3') {
         route=float(key-'0');
         advance=0;
         playing=false;
+        showDepth=false;
+        if (key=='2') {
+            if (blockerMoved) toggleBlocker();
+            moveLight(frame,initialLight-frame.scene.light);
+        }
     } else if (key==VK_SPACE) {
         playing=!playing;
         if (playing && route>=3) route=0;
@@ -37,11 +93,28 @@ void pressKey(HWND window, WPARAM key) {
         advance=std::clamp(advance+(key=='W' ? 1.f : -1.f),-2.f,2.f);
     } else if (key=='M') {
         showMap=!showMap;
+    } else if (key=='F') {
+        frame.mode=frame.mode==ShadingMode::Phong ? ShadingMode::Flat :
+                   frame.mode==ShadingMode::Flat ? ShadingMode::Gouraud : ShadingMode::Phong;
+    } else if (key=='B') {
+        playing=false;
+        toggleBlocker();
+    } else if (key=='D') {
+        playing=false;
+        showDepth=!showDepth;
+    } else if (key==VK_LEFT || key==VK_RIGHT || key==VK_UP || key==VK_DOWN) {
+        playing=false;
+        Vec3 delta{};
+        if (key==VK_LEFT || key==VK_RIGHT) delta.x=key==VK_LEFT ? -.5f : .5f;
+        else delta.y=key==VK_UP ? .5f : -.5f;
+        moveLight(frame,delta);
     } else if (key=='R' || key=='T') {
         playing=false;
         Pixels result(W*H);
         // 两次调用共用冻结帧，R 只有直接光，T 额外开启一次反射。
         if (trace(frame,key=='T',result) && result.size()==W*H) {
+            showDepth=false;
+            SetWindowTextW(window,key=='T' ? L"展厅 | 一次反射" : L"展厅 | 直接光");
             pixels.swap(result);
             InvalidateRect(window,nullptr,FALSE);
         } else std::cout << "光追接口尚未接入或画面尺寸不符，保留当前画面。\n";
@@ -50,7 +123,7 @@ void pressKey(HWND window, WPARAM key) {
         DestroyWindow(window);
         return;
     } else return;
-    refresh(window,!playing);
+    refresh(window,true);
 }
 
 LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM key, LPARAM arg) {
@@ -93,6 +166,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM key, LPARAM arg) {
 // 无窗口检查，以演示场景为输入。切换到真实模型后应改用组内测试数据。
 int checkDemo() {
     if (frame.scene.triangles.empty()) return 1;
+    updateShadowMap(frame);
     const Triangle& first=frame.scene.triangles.front();
     for (int step=0; step<2; ++step) {
         frame.camera=cameraAt(1,float(step));
@@ -123,13 +197,22 @@ int checkDemo() {
 } // namespace
 
 int main(int argc, char** argv) {
-    SetConsoleOutputCP(CP_UTF8);
-    frame.scene=buildScene();
+    SetConsoleOutputCP(CP_UTF8);//将控制台的输出编码设置为UTF-8，防止中文输出乱码
+    frame.setScene(buildScene());
+    initialLight=frame.scene.light;
     if (argc==2 && std::string(argv[1])=="--check") return checkDemo();
+    if (argc==2 && std::string(argv[1])=="--check-shadow") {
+        const int code=checkShadow(frame);
+        if (code) std::cerr << "实验二自检失败，错误码 " << code
+                            << "。请使用默认场景参数，查看 app/ShadowCheck.cpp 对应的返回值。\n";
+        return code;
+    }
     std::cout << "古文物数字展厅 · 联调样例\n"
         << "先点击图形窗口，再按 1，然后按 W。回到这里查看 AB 边和 Q 点的日志。\n"
-        << "0 入口，1/2/3 观察点，空格 漫游或暂停，W/S 前后移动，M 小地图，Esc 退出。\n"
-        << "R/T 预留给直接光和一次反射，演示版中尚未接入。\n";
+        << "0 入口，1/2/3 观察点，空格 漫游或暂停，W/S 前后移动，M 小地图与 P 标记，Esc 退出。\n"
+        << "实验二：2 复位灯和挡光台，B 右移/复位挡光台，查看控制台 P 点的深度与遮挡结果。\n"
+        << "F 切换 Flat/Gouraud/Phong，方向键沿 X/Y 移灯，D 切换光源深度图（近亮远暗）。\n"
+        << "R/T 调用直接光和一次反射接口，演示版光追尚未接入。\n";
     WNDCLASSW wc{};
     wc.lpfnWndProc=windowProc;
     wc.hInstance=GetModuleHandleW(nullptr);
