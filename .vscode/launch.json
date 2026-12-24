@@ -1,0 +1,17 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Museum: Debug (MSVC)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}\\mzj\\build\\Debug\\Museum.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}\\mzj",
+            "environment": [],
+            "console": "integratedTerminal",
+            "preLaunchTask": "Museum: build Debug x64"
+        }
+    ]
+}

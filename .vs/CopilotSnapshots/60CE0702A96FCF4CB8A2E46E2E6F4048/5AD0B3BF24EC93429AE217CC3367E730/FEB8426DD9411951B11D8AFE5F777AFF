@@ -1,0 +1,24 @@
+﻿#include "Museum.h"
+
+namespace museum {
+Vec3 shade(const Frame& frame, const Fragment& p) {
+    if (p.material == 0) return {1.f, 0.f, 0.f};
+
+    constexpr float ambientStrength = 0.15f;
+    constexpr float diffuseStrength = 0.75f;
+    constexpr float specularStrength = 0.25f;
+    constexpr float shininess = 32.f;
+
+    const Vec3 n = unit(p.normal);
+    const Vec3 l = unit(frame.scene.light - p.world);
+    const Vec3 v = unit(frame.camera.eye - p.world);
+    const float diffuse = std::max(0.f, dot(n, l));
+    const Vec3 h = unit(l + v);
+    const float specular = std::pow(std::max(0.f, dot(n, h)), shininess);
+
+    const float lighting = ambientStrength + diffuseStrength * diffuse;
+    const Vec3 color = p.albedo * lighting
+        + Vec3{1.f, 1.f, 1.f} * (specularStrength * specular);
+    return {std::max(0.f, color.x), std::max(0.f, color.y), std::max(0.f, color.z)};
+}
+}
