@@ -7,17 +7,11 @@
 
 namespace museum {
 namespace {
-struct DefaultMaterialParams {
-    float ambient;
-    float diffuse;
-    float specular;
-    float shininess;
-};
-
-// 临时默认，等待 Material/Light 接口替换。
-constexpr DefaultMaterialParams kTemporaryDefaultMaterial{0.15f, 0.75f, 0.25f, 32.f};
 constexpr float kDraftShadowBias = 0.05f;
 constexpr bool kEnableLightingDraftLog = false;
+// 默认关闭：当前公共 Raster.cpp 已在片元世界点统一判阴影。
+// P3 若提供由谢润鑫模块直接接管三种着色与阴影的入口，可在联调后打开。
+constexpr bool kEnableShadowAwareShade = false;
 
 struct Mat4Draft {
     float m[4][4]{};
@@ -156,15 +150,21 @@ std::string vectorText(Vec3 value) {
     return out.str();
 }
 
-void logLightingDraft(const Fragment& pixel, Vec3 shaded) {
+void logLightingDraft(const Frame& frame, const Fragment& pixel,
+                      const ShadowSample& shadow, Vec3 shaded) {
     std::clog << "LightingDraft material=" << pixel.material
               << " object=pending interface world=" << vectorText(pixel.world)
               << " cameraDepth=" << pixel.depth
               << " texSample=" << vectorText(pixel.albedo)
-              << " lightDepth=pending interface shadowDepth=pending interface"
+              << " lightDepth=" << (shadow.inMap ? std::to_string(shadow.lightDepth) : "out-of-map")
+              << " shadowDepth=" << (shadow.inMap ? std::to_string(shadow.shadowDepth) : "out-of-map")
               << " bias=" << kDraftShadowBias
-              << " occluded=pending interface shadowVersion=pending interface"
-              << " shadowUpdateTime=pending interface shaded=" << vectorText(shaded) << '\n';
+              << " occluded=" << (shadow.inMap
+                  ? (shadow.lightDepth > shadow.shadowDepth + kDraftShadowBias ? "true" : "false")
+                  : "false")
+              << " shadowVersion=" << frame.shadowMap.version
+              << " shadowUpdateTime=" << frame.shadowMap.updateTimeMs
+              << " shaded=" << vectorText(shaded) << '\n';
 }
 
 struct Experiment2Record {
@@ -229,26 +229,58 @@ struct Experiment2Record {
 }
 } // namespace
 
-Vec3 shade(const Frame& frame, const Fragment& pixel) {
+namespace {
+Vec3 shadeLocal(const Frame& frame, const Fragment& pixel,
+                ShadingMode /*mode*/) {
     const Vec3 n = safeUnit(pixel.normal);
-    const Vec3 toLight = frame.scene.light - pixel.world;
+    const Light light = frame.scene.pointLight();
+    const Material material = frame.scene.materialFor(pixel.material);
+    const Vec3 toLight = light.position - pixel.world;
     const Vec3 l = safeUnit(toLight);
-    const Vec3 v = safeUnit(frame.camera.eye - pixel.world);
-    const float nDotL = dot(n, l);
+    const float diffuse = std::max(0.f, dot(n, l));
+    const Vec3 ambient = pixel.albedo * material.ka;
+    if (!kEnableShadowAwareShade)
+        return pixel.albedo * (material.ka + material.kd * diffuse);
 
-    float specular = 0.f;
-    if (nDotL > 0.f) {
-        const Vec3 h = safeUnit(l + v);
-        specular = std::pow(std::max(0.f, dot(n, h)), kTemporaryDefaultMaterial.shininess);
-    }
-    const float diffuse = std::max(0.f, nDotL);
-    const float lighting = kTemporaryDefaultMaterial.ambient
-        + kTemporaryDefaultMaterial.diffuse * diffuse;
-    const Vec3 color = pixel.albedo * lighting
-        + Vec3{1.f, 1.f, 1.f} * (kTemporaryDefaultMaterial.specular * specular);
-    const Vec3 result{std::max(0.f, color.x), std::max(0.f, color.y), std::max(0.f, color.z)};
+    const ShadowSample shadow = sampleShadow(frame.shadowMap, pixel.world);
+    const bool occluded = shadow.inMap
+        && shadow.lightDepth > shadow.shadowDepth + kDraftShadowBias;
+    const Vec3 result = occluded
+        ? ambient
+        : pixel.albedo * (material.ka + material.kd * diffuse);
+    return {std::max(0.f, result.x),
+            std::max(0.f, result.y),
+            std::max(0.f, result.z)};
+}
+} // namespace
 
-    if (kEnableLightingDraftLog) logLightingDraft(pixel, result);
-    return result;
+// 以下入口保留为谢润鑫模块的三种着色入口。当前公共 Raster.cpp 尚未声明/调用
+// 它们，因此它们暂不替代公共管线中的 Flat/Gouraud/Phong 实现。
+Vec3 shadeFlat(const Frame& frame, const Fragment& pixel) {
+    return shadeLocal(frame,pixel,ShadingMode::Flat);
+}
+
+Vec3 shadeGouraud(const Frame& frame, const Fragment& pixel) {
+    return shadeLocal(frame,pixel,ShadingMode::Gouraud);
+}
+
+Vec3 shadePhong(const Frame& frame, const Fragment& pixel) {
+    return shadeLocal(frame,pixel,ShadingMode::Phong);
+}
+
+Vec3 shade(const Frame& frame, const Fragment& pixel) {
+    Vec3 result;
+    if (frame.mode==ShadingMode::Flat)
+        result=shadeFlat(frame,pixel);
+    else if (frame.mode==ShadingMode::Gouraud)
+        result=shadeGouraud(frame,pixel);
+    else
+        result=shadePhong(frame,pixel);
+
+    if (kEnableLightingDraftLog)
+        logLightingDraft(frame,pixel,sampleShadow(frame.shadowMap,pixel.world),result);
+    return {std::max(0.f, result.x),
+            std::max(0.f, result.y),
+            std::max(0.f, result.z)};
 }
 }
