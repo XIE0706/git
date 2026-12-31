@@ -59,18 +59,45 @@ void logEdge(const Frame& f) {
     std::cout << std::flush;
 }
 
-// 材质 0 和 3 复用同一份图片缓存，其他材质沿用原有颜色和纹样。
+// 与光追共享的线性反照率。材质决定表面底色，反射强度由光追模块处理。
 Vec3 texture(int material, Vec2 uv) {
     if (material==0 || material==3) return sampleImage(material,uv);
     const float u=uv.x, v=uv.y;
-    const Vec3 gold{.94f,.58f,.20f}, jade{.025f,.19f,.17f};
-    if (material==8) return {.53f,.26f,.095f};
-    const float edge=std::min({u,1-u,v,1-v});
-    if (edge<.025f || (edge>.06f && edge<.072f)) return gold;
-    if (edge<.1f) return {.13f,.05f,.03f};
-    float x=2*u-1, y=2*v-1, r=std::sqrt(x*x+y*y);
-    if (material==1) return (std::abs(x)+std::abs(y)<.56f ? gold : Vec3{.48f,.075f,.032f});
-    if (r<.53f) return {.39f,.60f,.55f};
-    return r<.63f ? gold : jade;
+    constexpr float tau=6.2831853f;
+    switch (material) {
+    case 1: { // 青铜鼎：铜绿与铸纹
+        const float patina=.5f+.5f*std::sin(tau*(4*u+v))*std::sin(tau*(7*v-u));
+        return Vec3{.22f,.13f,.046f}*(1-patina)+Vec3{.042f,.24f,.18f}*patina;
+    }
+    case 2: { // 玉璧：冷色玉质，保留明亮的青绿色
+        const float vein=std::sin(tau*(3*u+2*v)+.8f*std::sin(tau*4*v));
+        return Vec3{.045f,.78f,.56f}*(.91f+.09f*vein);
+    }
+    case 4: { // 陶罐 A：暖色红陶和两道赭色弦纹
+        const bool band=std::abs(v-.33f)<.018f || std::abs(v-.49f)<.018f;
+        const Vec3 clay=band ? Vec3{.62f,.13f,.025f} : Vec3{.90f,.135f,.040f};
+        return clay*(.96f+.04f*std::sin(tau*18*v));
+    }
+    case 5: { // 古镜：暗金属镜面。圆盘 UV 中心为 (0.5,0.5)，半径 0.48
+        const float x=u-.5f, y=v-.5f;
+        const float r2=x*x+y*y;
+        if (r2>.465f*.465f) return {.25f,.11f,.032f};
+        if (r2>.442f*.442f || std::abs(r2-.42f*.42f)<.003f) return {.70f,.39f,.095f};
+        return {.033f,.042f,.050f};
+    }
+    case 6: { // 青花瓷：白釉、口足圈线和缠枝波纹
+        const float wave=.065f*std::sin(tau*6*u);
+        const bool blue=v<.04f || v>.96f || std::abs(v-.20f)<.012f
+                      || std::abs(v-.80f)<.012f || std::abs(std::abs(v-.50f)-std::abs(wave))<.015f;
+        return blue ? Vec3{.025f,.10f,.37f} : Vec3{.85f,.91f,.93f};
+    }
+    case 7: { // 木展台：深棕木纹与上下收边
+        const float grain=std::sin(tau*14*v+1.5f*std::sin(tau*3*u));
+        if (v<.07f || v>.93f) return {.105f,.035f,.014f};
+        return Vec3{.245f,.083f,.029f}*(.89f+.11f*grain);
+    }
+    case 8: return {.53f,.26f,.095f}; // 挡光台
+    default: return {.5f,.5f,.5f};
+    }
 }
-}
+} // namespace museum

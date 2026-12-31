@@ -16,9 +16,13 @@ void moveLight(Frame& f, Vec3 delta) {
 
 bool moveBlocker(Frame& f, float deltaX) {
     if (deltaX==0) return false;
+    // 有物体编号时只认 104，并校验材质。仅全场未赋号的旧场景按材质 8 兼容。
+    auto& triangles=f.scene.triangles;
+    const bool legacy=std::all_of(triangles.begin(),triangles.end(),
+        [](const Triangle& t){ return t.objectId==-1; });
     bool moved=false;
-    for (Triangle& tri : f.scene.triangles) {
-        if (tri.material!=8) continue;  // 当前场景与 yxj 的挡光台约定
+    for (Triangle& tri : triangles) {
+        if (tri.material!=8 || (!legacy && tri.objectId!=104)) continue;
         tri.a.pos.x+=deltaX;
         tri.b.pos.x+=deltaX;
         tri.c.pos.x+=deltaX;

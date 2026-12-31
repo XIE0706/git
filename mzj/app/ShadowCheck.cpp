@@ -17,6 +17,26 @@ bool saveImage(const std::string& path, const Pixels& pixels) {
 
 bool closeTo(float a, float b) { return std::abs(a-b)<1.e-4f; }
 
+// 毛子荐：含同材质的其他物体、错误材质和未编号三角形，B 键只能移动挡光台。
+bool checkBlockerSelection() {
+    Frame test;
+    auto& tris=test.scene.triangles;
+    tris={{{},{},{},8,104},{{},{},{},8,105},{{},{},{},7,104},
+          {{},{},{},8,-1},{{},{},{},8,104}};
+    test.shadowDirty=false;
+    if (!moveBlocker(test,1.f) || !test.shadowDirty) return false;
+    for (size_t i=0;i<tris.size();++i) {
+        const float expected=(i==0 || i==4) ? 1.f : 0.f;
+        for (const auto* v:{&tris[i].a,&tris[i].b,&tris[i].c})
+            if (v->pos.x!=expected || v->pos.y!=0 || v->pos.z!=0) return false;
+    }
+    tris={{{},{},{},8,105},{{},{},{},8,-1}};
+    test.shadowDirty=false;
+    if (moveBlocker(test,1.f) || test.shadowDirty) return false;
+    tris={{{},{},{},8,-1},{{},{},{},7,-1}};
+    return moveBlocker(test,1.f) && test.shadowDirty && tris[0].a.pos.x==1 && tris[1].a.pos.x==0;
+}
+
 // 屏幕重心处三顶点投影权重相同，校正后应为 4:2:1，而非 1:1:1。
 bool checkInterpolation() {
     Camera cam;
@@ -34,6 +54,8 @@ bool checkInterpolation() {
 // 无窗口实验二。先固定灯和相机，只让挡光台动一次，再独立检查移灯与缓存。
 int checkShadow(Frame& f) {
     if (!checkInterpolation()) return 10;
+    if (!checkBlockerSelection()) return 26;
+    std::cout << "PASS: blocker ID 104, material 8, unrelated objects and legacy scene.\n";
     f.camera=cameraAt(2);
     const Vec3 light=f.scene.light;
     const ShadingMode modes[]={ShadingMode::Flat,ShadingMode::Gouraud,ShadingMode::Phong};
