@@ -32,7 +32,7 @@ const char* modeName(ShadingMode mode) {
 void toggleBlocker() {
     if (moveBlocker(frame,blockerMoved ? -blockerShift : blockerShift))
         blockerMoved=!blockerMoved;
-    else std::cout << "场景中未找到挡光台（材质 8）。\n";
+    else std::cout << "未找到符合条件的挡光台，请核对编号 104 和材质 8。旧场景仅按材质 8 识别。\n";
 }
 
 // 仅给屏幕加四条短线，保留 P 点和附近的原始像素。按 M 可隐藏。
@@ -261,7 +261,15 @@ int main(int argc, char** argv) {
             if (std::none_of(tris.begin(),tris.end(),[mat](const Triangle& t){return t.material==mat;}))
                 return 8;
         }
-        std::cout << "PASS: two PNG textures, UV orientation, repeat and three exhibit materials.\n";
+        // 在同一 UV 比较底色。检查陶罐的红色、玉器的绿色和镜心的低亮度。
+        const Vec2 center{.5f,.5f};
+        const Vec3 jarColor=texture(4,center), jade=texture(2,center), mirror=texture(5,center);
+        if (!(jarColor.x>jarColor.y && jade.y>jade.x &&
+              dot(mirror,mirror)<std::min(dot(jarColor,jarColor),dot(jade,jade)))) {
+            std::cerr << "请检查材质 4 红陶、2 青玉和 5 暗金属的底色。\n";
+            return 9;
+        }
+        std::cout << "PASS: PNG, UV, repeat, exhibit geometry, terracotta, jade and mirror colors.\n";
         return 0;
     }
     if (option=="--check-jar") return checkJar(frame);
