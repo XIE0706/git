@@ -40,6 +40,8 @@ Set-Location -LiteralPath $run.FullName
 | 0 壁画 | [mzj/assets/textures/cranes.png](assets/textures/cranes.png) | 2172 × 724 | 青绿山水双鹤。左上角为原点，U 向右、V 向下，坐标限制在 [0,1] |
 | 3 砖面 | [mzj/assets/textures/limestone.png](assets/textures/limestone.png) | 1254 × 1254 | 石灰岩砖。用 (8u,6v) 周期平铺，地面和后墙保留场景各自的 UV |
 
+[texture()](ClipTexture.cpp) 为其他表面返回线性 RGB。材质 1 为带铜绿的青铜，2 为青玉，4 为暖红陶，5 为带金边的暗色镜面，6 为青花瓷，7 为木展台，8 为挡光台。光栅化和光追都使用这组底色。镜面反射强度由光追模块决定。`--check-assets` 会对比陶罐、玉器和镜面中心的底色。
+
 [Resources.cpp](Resources.cpp) 从 exe 的生成目录定位到工程中的 assets/textures。三种启动目录已分别运行 `--check-assets`，两张图均显示实际宽高和 OK，三个 OBJ 均成功加载。建场景期间临时从 mzj 调用 `buildScene()`，模型路径统一为 `../yxj/models/`，结束后恢复原工作目录。
 
 | 启动目录 | 控制台显示的图片路径前缀 |
@@ -72,6 +74,8 @@ Set-Location -LiteralPath $run.FullName
 
 按 2 复位，观察黄色短线围住的地面点 P=(4,−1,6)。只按 B 一次，挡光台中心从默认 X≈3.423 移到 5.5。相机、灯、接影面固定。D 切换深度图，近亮远暗，空深度为黑色。F 的模式比较单独进行。
 
+[moveBlocker()](Shadow.cpp) 在有编号的场景中仅移动 `objectId == 104` 且 `material == 8` 的三角形。仅当全场编号都是 -1 时，才按旧约定用材质 8 识别挡光台。移动成功后标记 `shadowDirty`。`--check-shadow` 还会验证同材质的其他物体、材质错误的 104 和部分未编号的三角形不会被误移。
+
 ```powershell
 & $exe --check-shadow | Tee-Object -FilePath .\shadow.log
 ```
@@ -96,7 +100,7 @@ Set-Location -LiteralPath $run.FullName
 
 三张图依次为 `trace-R-base.ppm`、`trace-T-base.ppm`、`trace-T-shift.ppm`，均使用 cameraAt(3)，800×450。`--toggle-jar` 与 J 使用同一开关。CPU 全帧光追较慢，等控制台输出计时和 PASS。`--check-jar` 仅快速复验移动、复位及缓存，不执行光追。
 
-[Jar.cpp](app/Jar.cpp) 优先按 objectId=101 识别陶罐 A，核对材质 4。当前场景尚未赋号，首次切换时用另一个 X 偏移临时建参考场景，核对三角形顺序、材质和逐顶点位移。仅采纳确实沿 X 平移 1.8 的未赋号陶罐三角形。参考场景的 `[Scene]` 输出用于核对，当前帧以 `[J]` 为准。两套 X 坐标直接赋值，保持其他几何、灯和相机不变，置 `shadowDirty=true`。初始偏移 1.8 时首次 J 回到 0。其他自定义偏移保留，J 停用。核对失败则拒绝移动。
+[Jar.cpp](app/Jar.cpp) 优先按 objectId=101 识别陶罐 A，核对材质 4。遇到尚未赋号的旧场景时，首次切换用另一个 X 偏移临时建参考场景，核对三角形顺序、材质和逐顶点位移。仅采纳确实沿 X 平移 1.8 的未赋号陶罐三角形。参考场景的 `[Scene]` 输出用于核对，当前帧以 `[J]` 为准。两套 X 坐标直接赋值，保持其他几何、灯和相机不变，置 `shadowDirty=true`。初始偏移 1.8 时首次 J 回到 0。其他自定义偏移保留，J 停用。核对失败则拒绝移动。
 
 **环境变量复跑。** 也可在两个新进程之间只改偏移，避免同时按 J。请使用空输出目录。结束后恢复原值。
 
@@ -112,16 +116,35 @@ try {
 }
 ```
 
-**本轮图像核对。** 相机 (8,0,0)，灯 (1.5,2.4,0.8)。左上角为 (0,0)，像素 (565,202) 的 8 位屏幕 RGB 在原位 R、原位 T、移开后 T 分别为 (108,134,129)、(121,150,144)、(109,136,131)。这是编码后的画面数据，正式实验还需记录射线命中和接收点的线性 RGB。
+**第三机位复查。** 默认相机 (8,0,0)，灯 (1.5,2.4,0.8)。以图像左上角为原点，取古镜内像素 (584,182)。以下是本次复跑的 8 位屏幕 RGB。各行使用相同的新版材质，组员模块版本不同。
 
-**待周仕晨确认的日志位置。** 上述 T-base.log 和 T-shift.log 只保存当前帧信息与用时。周仕晨的 `chaos/RayTrace.cpp` 目前用 `reflectionLog()` 在内存中记录反射射线。建议在该模块把明细写到本次运行目录的 `reflection-base.csv` 与 `reflection-shift.csv`，含像素、镜面点、法线、反射方向、目标 objectId、材质号、三角形序号、t、反射目标颜色和接收点最终线性 RGB。当前版本尚无该 CSV。毛子荐只调用 trace，求交算法由周仕晨维护。
+| 测试环境 | 原位 R | 原位 T | 移开陶罐后 T |
+|---|---|---|---|
+| 本地基于 `082ea43`，使用原光追和未编号场景 | (31,35,39) | (80,45,42) | (35,76,69) |
+| 隔离联调，光照与光追取自 `1f3ddc9`，场景取自 PR #7 的 `0e359ed` | (31,35,37) | (198,81,53) | (53,177,144) |
+
+隔离联调的两次 T 在该像素的反射方向均为 (0.818485,−0.180532,−0.545427)。原位最近命中陶罐 101（材质 4，t=2.541376），移开后命中玉器 102（材质 2，t=4.387728）。镜面接收点的最终线性 RGB 由 (0.602682,0.101181,0.043246) 变为 (0.043802,0.481688,0.318798)。
+
+**保存反射日志。** `082ea43` 的光追只在内存保存反射明细。`1f3ddc9` 的光追在 T 模式下默认写入当前目录的 `chaos-reflection-log.csv`，同名文件会被覆盖。使用该版本和已赋号场景时，可在空输出目录按下面的方式分别保存，替代前面的两条 T 命令。按 `pixelX=584`、`pixelY=182` 筛选两份 CSV。`targetR/G/B` 为反射目标的颜色，`receiverR/G/B` 为镜面接收点的最终线性颜色。
+
+```powershell
+$oldCsv = $env:CHAOS_TRACE_CSV
+try {
+    $env:CHAOS_TRACE_CSV = 'T-base.csv'
+    & $exe --trace-t | Tee-Object -FilePath .\T-base.log
+    $env:CHAOS_TRACE_CSV = 'T-shift.csv'
+    & $exe --trace-t --toggle-jar | Tee-Object -FilePath .\T-shift.log
+} finally {
+    $env:CHAOS_TRACE_CSV = $oldCsv
+}
+```
 
 ## 模块对接
 
 - 毛子荐维护 [公共头文件](shared/Museum.h)、[相机](Camera.cpp)、裁剪、纹理、[光栅化](Raster.cpp)、阴影图、按键及工程。坐标系 X 右、Y 上、Z 前。
-- 杨鑫杰的 [Scene.cpp](../yxj/Scene.cpp) 实现 `buildScene()`，返回三角形与光源。材质 0 壁画、2 玉器、3 地面和后墙、4 陶罐、5 古镜、8 挡光台。稳定物体编号建议为 101 陶罐、102 玉器、103 古镜、104 挡光台。编号与三角形序号、材质号分开。
+- 杨鑫杰的 [Scene.cpp](../yxj/Scene.cpp) 实现 `buildScene()`，返回三角形与光源。PR #7 的场景约定物体编号为 101 陶罐、102 玉器、103 古镜、104 挡光台。编号与三角形序号、材质号分开。
 - 谢润鑫的 [Lighting.cpp](../xrx/Lighting.cpp) 实现 `shade(frame,pixel)`，返回线性环境光和漫反射。Flat 在面中心算一次，Gouraud 在顶点计算并做透视插值，两者先用白色 albedo 再乘纹理。Phong 在片元处传入实际纹理。公共 Raster.cpp 负责高光、灯色、强度和阴影。阴影图 512×512、垂直视角 90°、近远平面 0.1 和 30，朝向 P，图外按无遮挡处理。
-- 周仕晨的 [RayTrace.cpp](../chaos/RayTrace.cpp) 实现 `trace(frame,oneBounce,result)`。仍需与谢润鑫统一光照参数，将主要镜面对应到材质 5，补充反射日志。
+- 周仕晨的 [RayTrace.cpp](../chaos/RayTrace.cpp) 实现 `trace(frame,oneBounce,result)`。光追模块负责求交、反射强度和反射日志。联调版的古镜材质 5 反射率为 0.85。
 - [Museum.vcxproj](Museum.vcxproj) 按相对路径选择三个正式文件，仅当对应文件缺失时才使用 demo。首次同步后重新加载工程，检查编译清单包含 yxj、xrx、chaos 下的源文件。
 
 ## 开发提示词
