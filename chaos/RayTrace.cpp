@@ -25,12 +25,12 @@ namespace museum {
 // 说明：
 // 1. 每次 trace() 都按当前 frame.scene 重建 BVH，不使用跨帧缓存，因此移动陶罐、
 //    挡光台或替换场景后再次按 T 一定使用最新三角形（不依赖三角形数量判断）。
-// 2. 直接光按 mzj/shared/Museum.h 与 mzj/README.md 的公共契约计算
-//    albedo*(ka + kd*ndl)，高光、灯色、强度和阴影只乘一次。当前 xrx/Lighting.cpp 仍是
-//    旧草稿（写死 0.15/0.75/0.25 且含高光），与公共契约不一致，所以这里按同一契约直接
-//    计算而不调用 shade()；待谢润鑫按契约更新后，两者结果应一致。
-// 3. 镜面强度 reflectivity() 仍是材质编号的临时规则（scene.materials 没有镜面字段）；
-//    古镜（材质 5）为主要镜面，其余材质已降低。稳定物体编号由 Triangle.objectId 读取。
+// 2. 直接光复用公共 texture() 与 shade()，高光、灯色、强度和阴影按 Raster.cpp 的
+//    evaluate()/fragmentColor() 同一顺序计算：ambient 与 diffuse 来自 shade()，
+//    specular=ks*pow(max(0,r·v),shininess)，color=ambient+light.color*direct*intensity；
+//    阴影只通过可见性控制直射项，被遮挡时保留环境光。
+// 3. 镜面强度 reflectivity() 按当前约定：只有古镜（材质 5）为 0.85，其余非镜面材质
+//    反射率为 0，不产生多余二次射线。陶罐与玉器本身不反射，但会作为反射目标出现在镜中。
 
 namespace {
 
@@ -359,17 +359,7 @@ const std::vector<ReflectionLog>& reflectionLog() { return reflectionLogStorage(
 // 临时镜面强度规则：Triangle 没有独立镜面字段，用场景材质编号区分。
 // 材质 5（古镜）为主要镜面；玉器、青铜、瓷器等只保留较弱反光；壁画不反射。
 float reflectivity(int material) {
-    switch (material) {
-        case 5: return 0.85f;   // 古镜镜面
-        case 2: return 0.15f;   // 玉器
-        case 1: return 0.12f;   // 青铜
-        case 6: return 0.10f;   // 瓷瓶
-        case 4: return 0.05f;   // 陶罐
-        case 7: return 0.04f;   // 展台
-        case 3: return 0.02f;   // 地面/后墙
-        case 8: return 0.02f;   // 挡光台
-        default: return 0.f;    // 壁画等
-    }
+    return material == kMaterialMirror ? 0.85f : 0.f; // 仅古镜（材质 5）反射
 }
 
 // 直接光照与阴影，按公共契约：
@@ -383,25 +373,30 @@ Vec3 directLight(const Frame& frame, const Accelerator& accel, const Hit& hit,
     const Material mat = frame.scene.materialFor(hit.material);
     const Vec3 albedo = texture(hit.material, hit.uv);
     const Vec3 ambient = albedo * mat.ka;
+    visibility = 0.f;
+
     const Light light = frame.scene.pointLight();
     const Vec3 delta = light.position - hit.point;
     const float dist = std::sqrt(dot(delta, delta));
-    visibility = 0.f;
     if (dist < 1.e-6f) return ambient;
 
+    const Vec3 normal = unit(hit.normal);
     const Vec3 l = delta * (1.f / dist);
-    const float ndl = dot(hit.normal, l);
+    const float ndl = dot(normal, l);
     if (ndl <= 0.f) return ambient;
 
-    const Ray shadowRay{hit.point + hit.normal * kBias, l};
+    const Ray shadowRay{hit.point + normal * kBias, l};
     if (accel.any(shadowRay, 0.f, dist, hit.triangleIndex)) return ambient;
     visibility = 1.f;
 
-    const Vec3 diffuse = albedo * (mat.kd * ndl);
+    // 与 Raster.cpp 共用同一套材质/光照公共函数，避免环境光与漫反射重复编码。
+    const Fragment fragment{hit.point, normal, albedo, hit.uv, 0.f, hit.material};
+    const Vec3 matte = shade(frame, fragment);
+    const Vec3 diffuse = matte - ambient;
     float specular = 0.f;
     if (mat.ks > 0.f) {
-        const Vec3 r = hit.normal * (2.f * ndl) - l;
-        specular = mat.ks * std::pow(std::max(0.f, dot(r, viewDir)), mat.shininess);
+        const Vec3 r = normal * (2.f * ndl) - l;
+        specular = mat.ks * std::pow(std::max(0.f, dot(r, unit(viewDir))), mat.shininess);
     }
     const Vec3 direct = diffuse + Vec3{specular, specular, specular};
     return ambient + Vec3{light.color.x * direct.x,
@@ -444,6 +439,37 @@ void writeReflectionCsv(const std::vector<ReflectionLog>& log, const std::string
             << r.receiverLinearRGB.x << ',' << r.receiverLinearRGB.y << ','
             << r.receiverLinearRGB.z << '\n';
     }
+}
+
+void printRepresentativeReflection(const std::vector<ReflectionLog>& log) {
+    constexpr int px = 584;
+    constexpr int py = 182;
+    auto it = std::find_if(log.begin(), log.end(), [=](const ReflectionLog& r) {
+        return r.pixelX == px && r.pixelY == py;
+    });
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(6);
+    out << "[chaos][exp3] representative mirror pixel (" << px << ',' << py << ")\n";
+    if (it == log.end()) {
+        out << "  (no mirror hit at this pixel)\n";
+        std::cout << out.str();
+        return;
+    }
+    const ReflectionLog& r = *it;
+    out << "  mirrorPoint=(" << r.mirrorPoint.x << ", " << r.mirrorPoint.y
+        << ", " << r.mirrorPoint.z << ")\n";
+    out << "  normal=(" << r.normal.x << ", " << r.normal.y << ", " << r.normal.z << ")\n";
+    out << "  reflectDir=(" << r.reflectDir.x << ", " << r.reflectDir.y
+        << ", " << r.reflectDir.z << ")\n";
+    out << "  objectId=" << r.objectId << " material=" << r.material
+        << " triangle=" << r.triangleIndex << " t=" << r.t
+        << " reflectedHit=" << (r.reflectedHit ? 1 : 0)
+        << " reflectivity=" << r.reflectivity << "\n";
+    out << "  targetLinearRGB=(" << r.targetColor.x << ", " << r.targetColor.y
+        << ", " << r.targetColor.z << ")\n";
+    out << "  receiverLinearRGB=(" << r.receiverLinearRGB.x << ", "
+        << r.receiverLinearRGB.y << ", " << r.receiverLinearRGB.z << ")\n";
+    std::cout << out.str();
 }
 
 } // namespace
@@ -532,6 +558,7 @@ bool trace(const Frame& frame, bool oneBounce, Pixels& result) {
         const char* envPath = std::getenv("CHAOS_TRACE_CSV");
         csvPath = (envPath && *envPath) ? envPath : "chaos-reflection-log.csv";
         writeReflectionCsv(log, csvPath);
+        printRepresentativeReflection(log);
     }
 
     std::ostringstream msg;
