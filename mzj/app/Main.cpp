@@ -1,4 +1,7 @@
-#include "Museum.h"
+#include "Resources.h"
+#include "Jar.h"
+#include <chrono>
+#include <future>
 #include <windows.h>
 #include <iostream>
 #include <fstream>
@@ -10,6 +13,9 @@ int checkShadow(Frame& f);
 
 namespace {
 Frame frame;//当前帧的场景和相机信息
+JarSwitch jar;
+std::future<Pixels> pending;
+bool tracingBounce=false;
 Pixels pixels;//存储渲染后的像素信息
 float route = 1, advance = 0;//route:相机在漫游路线中的位置 advance：相机额外前进或后退的偏移量
 bool playing = false, showMap = true;//是否在自动漫游/显示小地图
@@ -58,11 +64,14 @@ void refresh(HWND window, bool printLog) {
         const std::string name=modeName(frame.mode);
         std::wstring title=L"展厅  |  ";
         title+=showDepth ? L"灯光深度" : std::wstring(name.begin(),name.end());
-        title+=L"  |  1–3 定位   F 着色   B 挡光台   方向键 移灯   D 深度   空格 漫游";
+        if (route==3)
+            title+=jar.offset()==0 ? L"  |  陶罐在原位" : L"  |  陶罐已移动";
+        title+=L"  |  1–3 定位   F 着色   B 挡光台   J 陶罐   R 直接光   T 反射   D 深度";
         SetWindowTextW(window,title.c_str());
         const Vec3 l=frame.scene.light;
         std::cout << "\n" << name << "  light=(" << l.x << "," << l.y << "," << l.z
                   << ")  blockerOffset=" << (blockerMoved ? blockerShift : 0.f)
+                  << "  jarOffset=" << jar.offset()
                   << "  shadowVersion=" << frame.shadowMap.version
                   << "  updateTimeMs=" << frame.shadowMap.updateTimeMs << "\n";
         if (route==1 && !showDepth) logEdge(frame);
@@ -72,8 +81,39 @@ void refresh(HWND window, bool printLog) {
     InvalidateRect(window,nullptr,FALSE);
 }
 
+// 光追和光栅化共用当前帧，R/T 唯一的模式差异是 oneBounce。求交由 chaos 负责。
+Pixels renderTrace(const Frame& current,bool oneBounce) {
+    const auto start=std::chrono::steady_clock::now();
+    const Vec3 eye=current.camera.eye,light=current.scene.light;
+    std::cout << "[trace] " << (oneBounce ? "T" : "R") << " camera=("
+              << eye.x << "," << eye.y << "," << eye.z << ") light=("
+              << light.x << "," << light.y << "," << light.z << ") version="
+              << current.shadowMap.version << " jarOffset=" << jar.offset() << std::endl;
+    Pixels result(W*H);
+    if (!trace(current,oneBounce,result) || result.size()!=W*H) return {};
+    double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    std::cout << "[trace] " << W << "x" << H << "  seconds=" << seconds << std::endl;
+    return result;
+}
+
+void finishTrace(HWND window) {
+    if (pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+    Pixels result=pending.get();
+    if (result.empty()) {
+        std::cerr << "光追未返回完整图像，请检查 chaos/RayTrace.cpp 和输出尺寸。\n";
+        SetWindowTextW(window,L"展厅 | 光追失败，保留原画面");
+        return;
+    }
+    showDepth=false;
+    pixels.swap(result);
+    SetWindowTextW(window,tracingBounce ? L"展厅 | T 一次反射   J 切换陶罐后再按 T    R 直接光"
+                                       : L"展厅 | R 直接光   T 开启一次反射");
+    InvalidateRect(window,nullptr,FALSE);
+}
+
 //处理键盘操作
 void pressKey(HWND window, WPARAM key) {
+    if (pending.valid() && key!=VK_ESCAPE) return; // 完成前冻结场景，窗口仍可重绘
     if (key>='0' && key<='3') {
         route=float(key-'0');
         advance=0;
@@ -99,6 +139,13 @@ void pressKey(HWND window, WPARAM key) {
     } else if (key=='B') {
         playing=false;
         toggleBlocker();
+    } else if (key=='J') {
+        playing=false;
+        if (route!=3) std::cout << "请先按 3 定位到古镜，再按 J。\n";
+        else if (jar.toggle(frame)) {
+            showDepth=false;
+            std::cout << "已回到光栅化画面，按 T 观察新位置的反射。\n";
+        }
     } else if (key=='D') {
         playing=false;
         showDepth=!showDepth;
@@ -110,14 +157,10 @@ void pressKey(HWND window, WPARAM key) {
         moveLight(frame,delta);
     } else if (key=='R' || key=='T') {
         playing=false;
-        Pixels result(W*H);
-        // 两次调用共用冻结帧，R 只有直接光，T 额外开启一次反射。
-        if (trace(frame,key=='T',result) && result.size()==W*H) {
-            showDepth=false;
-            SetWindowTextW(window,key=='T' ? L"展厅 | 一次反射" : L"展厅 | 直接光");
-            pixels.swap(result);
-            InvalidateRect(window,nullptr,FALSE);
-        } else std::cout << "光追接口尚未接入或画面尺寸不符，保留当前画面。\n";
+        tracingBounce=key=='T';
+        SetWindowTextW(window,tracingBounce ? L"展厅 | 正在计算 T 一次反射，请稍候…"
+                                            : L"展厅 | 正在计算 R 直接光，请稍候…");
+        pending=std::async(std::launch::async,renderTrace,std::cref(frame),tracingBounce);
         return;
     } else if (key==VK_ESCAPE) {
         DestroyWindow(window);
@@ -132,7 +175,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM key, LPARAM arg) {
         if ((arg & (1LL<<30))==0) pressKey(window,key);
         return 0;
     case WM_TIMER:
-        if (playing) {
+        if (pending.valid()) finishTrace(window);
+        else if (playing) {
             ULONGLONG now=GetTickCount64();
             route=std::min(3.f,route+float(now-previousTime)/3500.f);
             previousTime=now;
@@ -163,8 +207,18 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM key, LPARAM arg) {
     return DefWindowProcW(window,msg,key,arg);
 }
 
-// 无窗口检查，以演示场景为输入。切换到真实模型后应改用组内测试数据。
-int checkDemo() {
+bool writeImage(const std::string& path,const Pixels& image) {
+    std::ofstream file(path,std::ios::binary);
+    file << "P6\n" << W << " " << H << "\n255\n";
+    for (unsigned rgb:image) {
+        file.put(char(rgb>>16)); file.put(char(rgb>>8)); file.put(char(rgb));
+    }
+    file.close();
+    return file.good();
+}
+
+// 实验一。正式场景与备用场景均把壁画 AB 放在首个三角形。
+int checkClipping() {
     if (frame.scene.triangles.empty()) return 1;
     updateShadowMap(frame);
     const Triangle& first=frame.scene.triangles.front();
@@ -184,35 +238,57 @@ int checkDemo() {
         rasterize(frame,pixels);
         if (pixels[H/2*W+W/2]==0x18242b) return 5;
         drawMap(pixels,frame.camera);
-        std::ofstream file(step ? "after.ppm" : "before.ppm",std::ios::binary);
-        file << "P6\n" << W << " " << H << "\n255\n";
-        for (unsigned rgb : pixels) {
-            file.put(char(rgb>>16)); file.put(char(rgb>>8)); file.put(char(rgb));
-        }
-        if (!file) return 6;
+        if (!writeImage(step ? "after.ppm" : "before.ppm",pixels)) return 6;
     }
-    std::cout << "PASS: demo clipping, UV and CPU pixel output.\n";
+    std::cout << "PASS: mural clipping, UV and CPU pixel output.\n";
     return 0;
 }
 } // namespace
 
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);//将控制台的输出编码设置为UTF-8，防止中文输出乱码
-    frame.setScene(buildScene());
+    const bool texturesReady=loadTextures();
+    if (argc>1 && (!texturesReady || !checkTextures())) {
+        std::cerr << "自检中止，请核对 PNG 文件、UV 边界与平铺。\n";
+        return 7;
+    }
+    frame.setScene(loadMuseumScene());
     initialLight=frame.scene.light;
-    if (argc==2 && std::string(argv[1])=="--check") return checkDemo();
+    const std::string option=argc>1 ? argv[1] : "";
+    if (option=="--check-assets") {
+        for (int mat:{1,4,2}) {
+            const auto& tris=frame.scene.triangles;
+            if (std::none_of(tris.begin(),tris.end(),[mat](const Triangle& t){return t.material==mat;}))
+                return 8;
+        }
+        std::cout << "PASS: two PNG textures, UV orientation, repeat and three exhibit materials.\n";
+        return 0;
+    }
+    if (option=="--check-jar") return checkJar(frame);
+    if (option=="--trace-r" || option=="--trace-t") {
+        frame.camera=cameraAt(3);
+        if (argc>2 && (std::string(argv[2])!="--toggle-jar" || !jar.toggle(frame))) return 36;
+        updateShadowMap(frame);
+        const bool bounce=option=="--trace-t";
+        const Pixels image=renderTrace(frame,bounce);
+        const std::string name=std::string("trace-")+(bounce?"T":"R")+(jar.offset()==0?"-base":"-shift")+".ppm";
+        if (image.empty() || !writeImage(name,image)) return 37;
+        std::cout << "PASS: " << name << "\n";
+        return 0;
+    }
+    if (option=="--check") return checkClipping();
     if (argc==2 && std::string(argv[1])=="--check-shadow") {
         const int code=checkShadow(frame);
         if (code) std::cerr << "实验二自检失败，错误码 " << code
                             << "。请使用默认场景参数，查看 app/ShadowCheck.cpp 对应的返回值。\n";
         return code;
     }
-    std::cout << "古文物数字展厅 · 联调样例\n"
+    std::cout << "古文物数字展厅 · 606 组\n"
         << "先点击图形窗口，再按 1，然后按 W。回到这里查看 AB 边和 Q 点的日志。\n"
         << "0 入口，1/2/3 观察点，空格 漫游或暂停，W/S 前后移动，M 小地图与 P 标记，Esc 退出。\n"
         << "实验二：2 复位灯和挡光台，B 右移/复位挡光台，查看控制台 P 点的深度与遮挡结果。\n"
         << "F 切换 Flat/Gouraud/Phong，方向键沿 X/Y 移灯，D 切换光源深度图（近亮远暗）。\n"
-        << "R/T 调用直接光和一次反射接口，演示版光追尚未接入。\n";
+        << "实验三：3 定位古镜，R 直接光，T 一次反射。J 切换陶罐后再按 T 对比。光追期间暂停操作。\n";
     WNDCLASSW wc{};
     wc.lpfnWndProc=windowProc;
     wc.hInstance=GetModuleHandleW(nullptr);
@@ -223,7 +299,7 @@ int main(int argc, char** argv) {
     RECT rect{0,0,W,H};
     AdjustWindowRect(&rect,style,FALSE);
     HWND window=CreateWindowW(wc.lpszClassName,
-        L"展厅练习   |   0 入口   1–3 定位   空格 漫游/暂停   W/S 前后   M 地图   Esc 退出",
+        L"古文物数字展厅   |   0 入口   1–3 定位   空格 漫游/暂停   W/S 前后   M 地图   Esc 退出",
         style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,
         nullptr,nullptr,wc.hInstance,nullptr);
     if (!window) return 2;
@@ -235,5 +311,6 @@ int main(int argc, char** argv) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (pending.valid()) pending.wait(); // 析构纹理与场景之前等待只读任务退出
     return 0;
 }

@@ -1,4 +1,4 @@
-#include "Museum.h"
+#include "Resources.h"
 #include <iostream>
 
 namespace museum {
@@ -38,7 +38,7 @@ std::vector<Vertex> clipTriangle(const Camera& c, const Triangle& tri) {
     return polygon;
 }
 
-// 和实际裁剪共用同一组输入、同一个插值函数。演示场景取首个三角形的 AB 边。
+// 和实际裁剪共用同一组输入、同一个插值函数。场景前两个三角形为壁画，取首个三角形的 AB 边。
 void logEdge(const Frame& f) {
     if (f.scene.triangles.empty()) return;
     const Triangle& tri=f.scene.triangles.front();
@@ -59,26 +59,15 @@ void logEdge(const Frame& f) {
     std::cout << std::flush;
 }
 
-// 程序生成的图案便于检查变形。最终工程需要加载两张真实纹理图片。
+// 材质 0 和 3 复用同一份图片缓存，其他材质沿用原有颜色和纹样。
 Vec3 texture(int material, Vec2 uv) {
+    if (material==0 || material==3) return sampleImage(material,uv);
     const float u=uv.x, v=uv.y;
-    const Vec3 gold{.94f,.58f,.20f}, jade{.025f,.19f,.17f}, ivory{.98f,.86f,.62f};
-    if (material==8) return {.53f,.26f,.095f}; // B 区挡光展台
-    auto fract=[](float x){ return x-std::floor(x); };
-    if (material==3) {
-        float x=fract(24*u), y=fract(15*v);
-        if (x<.018f || y<.022f) return {.09f,.07f,.05f};
-        return (int(u*24)+int(v*15))%2 ? Vec3{.31f,.24f,.17f} : Vec3{.40f,.32f,.24f};
-    }
+    const Vec3 gold{.94f,.58f,.20f}, jade{.025f,.19f,.17f};
+    if (material==8) return {.53f,.26f,.095f};
     const float edge=std::min({u,1-u,v,1-v});
     if (edge<.025f || (edge>.06f && edge<.072f)) return gold;
     if (edge<.1f) return {.13f,.05f,.03f};
-    if (material==0) {
-        float x=std::abs(fract(8*u)-.5f), y=std::abs(fract(4*v)-.5f);
-        if (x+y<.12f) return ivory;
-        if (std::abs(x+y-.38f)<.035f || x+y>.89f) return gold;
-        return jade;
-    }
     float x=2*u-1, y=2*v-1, r=std::sqrt(x*x+y*y);
     if (material==1) return (std::abs(x)+std::abs(y)<.56f ? gold : Vec3{.48f,.075f,.032f});
     if (r<.53f) return {.39f,.60f,.55f};
