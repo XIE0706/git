@@ -1,0 +1,8 @@
+# 杨鑫杰：自测工具的编译产物与临时文件不进入提交
+tools/build/
+*.exe
+*.obj.tmp
+*.pdb
+*.ilk
+*.ppm
+yxj_bad_index_test.obj
