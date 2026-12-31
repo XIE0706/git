@@ -36,6 +36,8 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace museum {
@@ -54,6 +56,97 @@ constexpr int MAT_MIRROR    = 5;  // 古镜镜面（周仕晨光追可据此识�
 constexpr int MAT_PORCELAIN = 6;  // 瓷瓶（Bézier 曲面）
 constexpr int MAT_WOOD      = 7;  // 展台（Bézier 曲面鼓形台座）
 constexpr int MAT_BLOCKER   = 8;  // B 区可移动挡光展台
+
+// ===========================================================================
+// 0.1 物体编号 objectId（负责人：杨鑫杰）
+//    物体编号回答“这是哪一件东西”，材质编号回答“表面怎么取色”，三角形序号只是数组下标。
+//    三者分开：共享材质 3 的地面/后墙、共享材质 7 的三个展台都能用物体编号区分。
+//    编号写死在生成该物体的代码处，与三角形位置、数量、细分数和 OBJ 加载顺序无关。
+//    101–104 为全组约定（陶罐A/玉器B/古镜镜面/挡光台），其余为本模块分配的稳定编号。
+// ===========================================================================
+constexpr int OID_UNASSIGNED     = -1;  // 未赋号（与 Museum.h 新版默认值 -1 一致）
+constexpr int OID_JAR_A          = 101; // 陶罐 A（材质 4）
+constexpr int OID_JADE_B         = 102; // 玉器 B（材质 2）
+constexpr int OID_MIRROR         = 103; // 古镜镜面（材质 5）
+constexpr int OID_BLOCKER        = 104; // B 区挡光台（材质 8）
+constexpr int OID_DING           = 105; // 青铜鼎（材质 1）
+constexpr int OID_VASE           = 106; // 瓷瓶曲面 + 瓶口封盖（材质 6）
+constexpr int OID_STAND_DING     = 201; // 青铜鼎展台 侧面 + 顶盖（材质 7）
+constexpr int OID_STAND_VASE     = 202; // 瓷瓶展台 侧面 + 顶盖（材质 7）
+constexpr int OID_STAND_MIRROR   = 203; // 古镜展台 侧面 + 顶盖（材质 7）
+constexpr int OID_MURAL          = 301; // A 区壁画（材质 0）
+constexpr int OID_FLOOR          = 302; // 石砖地面 / 实验二接影面（材质 3）
+constexpr int OID_BACK_WALL      = 303; // 后墙（材质 3）
+
+// 兼容两种 Museum.h：新版 Triangle 有 objectId 字段时写入字段；旧版没有时编译期跳过。
+// 无论哪种，本模块都在内部表 lastObjectIds() 中留一份，供 yxj/tools 自测读取。
+template <class T, class = void> struct HasObjectId : std::false_type {};
+template <class T>
+struct HasObjectId<T, std::void_t<decltype(std::declval<T&>().objectId)>> : std::true_type {};
+constexpr bool kTriangleHasObjectId = HasObjectId<Triangle>::value;
+
+template <class T> void writeObjectId(T& tri, int id) {
+    if constexpr (HasObjectId<T>::value) tri.objectId = id;
+    else (void)tri, (void)id;
+}
+
+std::vector<int>& lastObjectIds() { // 最近一次 buildScene 的逐三角形物体编号（仅 yxj 内部 / 自测用）
+    static std::vector<int> ids;
+    return ids;
+}
+
+// 读取第 i 个三角形的物体编号：有字段读字段，否则读内部表
+// （必须写成模板：非模板函数里 if constexpr 的丢弃分支仍会被检查，旧头文件下会编译失败）
+template <class T> int objectIdOf(const T& tri, std::size_t i) {
+    if constexpr (HasObjectId<T>::value) {
+        (void)i;
+        return tri.objectId;
+    } else {
+        (void)tri;
+        const std::vector<int>& ids = lastObjectIds();
+        return i < ids.size() ? ids[i] : OID_UNASSIGNED;
+    }
+}
+int readObjectId(const Scene& scene, std::size_t i) { return objectIdOf(scene.triangles[i], i); }
+
+struct ObjectRecord { int objectId; int material; std::string name; int triangles; int materialMismatch; };
+
+// 给 [first, 末尾) 这段新生成的三角形统一写入 objectId，并登记名称/材质/数量。
+// first 必须在生成该物体（含封口、顶盖等附属面）之前用 scene.triangles.size() 记下。
+void tagObject(Scene& scene, std::vector<ObjectRecord>& registry, std::size_t first,
+               int objectId, int material, const std::string& name) {
+    std::vector<int>& ids = lastObjectIds();
+    ids.resize(scene.triangles.size(), OID_UNASSIGNED);
+    int mismatch = 0;
+    for (std::size_t i = first; i < scene.triangles.size(); ++i) {
+        writeObjectId(scene.triangles[i], objectId);
+        ids[i] = objectId;
+        if (scene.triangles[i].material != material) ++mismatch;
+    }
+    registry.push_back({objectId, material, name, int(scene.triangles.size() - first), mismatch});
+}
+
+// 汇总：逐物体输出 编号/材质/三角形数，并统计未赋号、重复编号、材质不一致
+void reportObjects(const Scene& scene, const std::vector<ObjectRecord>& registry) {
+    lastObjectIds().resize(scene.triangles.size(), OID_UNASSIGNED);
+    int unassigned = 0;
+    for (std::size_t i = 0; i < scene.triangles.size(); ++i)
+        if (readObjectId(scene, i) == OID_UNASSIGNED) ++unassigned;
+    int duplicates = 0, mismatches = 0;
+    std::cout << "[物体编号] Museum.h 的 Triangle.objectId 字段："
+              << (kTriangleHasObjectId ? "存在，已写入字段" : "不存在（当前分支旧头文件），编号只记录在 yxj 内部表")
+              << "\n[物体编号] 名称 | 物体编号 | 材质编号 | 三角形数\n";
+    for (std::size_t r = 0; r < registry.size(); ++r) {
+        const ObjectRecord& o = registry[r];
+        for (std::size_t k = 0; k < r; ++k) if (registry[k].objectId == o.objectId) ++duplicates;
+        mismatches += o.materialMismatch;
+        std::cout << "    " << o.name << " | " << o.objectId << " | " << o.material << " | " << o.triangles
+                  << (o.triangles == 0 ? "（未生成，可能资源缺失）" : "") << "\n";
+    }
+    std::cout << "[物体编号] 总三角形=" << scene.triangles.size() << "  未赋号=" << unassigned
+              << "  重复编号=" << duplicates << "  材质不一致=" << mismatches
+              << ((unassigned | duplicates | mismatches) == 0 ? "  -> OK" : "  -> 需检查") << "\n";
+}
 
 // ===========================================================================
 // 1. 场景布局常量（与 mzj/Camera.cpp 现有 4 个停靠点配套；只在本文件内定义）
@@ -674,6 +767,9 @@ Vec3 jarAPosition() {
 Scene buildScene() {
     Scene scene;
     const SceneConfig cfg = readConfig();
+    std::vector<ObjectRecord> objects;   // 本次装配的物体登记表
+    lastObjectIds().clear();
+    std::size_t first = 0;               // 每个物体生成前的三角形数，用于给新增范围赋号
 
     std::cout << "================ 杨鑫杰 · 场景模块 buildScene() ================\n";
 
@@ -682,14 +778,20 @@ Scene buildScene() {
     // Raster.cpp / ClipTexture.cpp / Main.cpp 的测试边与 --check 都取 triangles.front()。
     // 第 1 个三角形：A(-1.1,0.5,1.5) B(1.1,0.5,3.5) C(1.1,-0.5,3.5)，UV 分别 (0,0)(1,0)(1,1)。
     // 第 2 个三角形：A C D，D(-1.1,-0.5,1.5) UV(0,1)。
+    first = scene.triangles.size();
     addQuad(scene, {-1.1f, 0.5f, 1.5f}, {1.1f, 0.5f, 3.5f}, {1.1f, -0.5f, 3.5f}, {-1.1f, -0.5f, 1.5f},
             MAT_MURAL, {0, 0}, {1, 0}, {1, 1}, {0, 1});
+    tagObject(scene, objects, first, OID_MURAL, MAT_MURAL, "A区壁画");
 
-    // ---- 7.2 仿古石砖地面（实验二接影面，带 UV）+ 后墙 ----
+    // ---- 7.2 仿古石砖地面（实验二接影面，带 UV）+ 后墙：同材质 3，不同物体编号 ----
+    first = scene.triangles.size();
     addQuad(scene, {-14.0f, FLOOR_Y, 14.0f}, {26.0f, FLOOR_Y, 14.0f}, {26.0f, FLOOR_Y, -8.0f}, {-14.0f, FLOOR_Y, -8.0f},
             MAT_BRICK, {0, 0}, {1.4f, 0}, {1.4f, 1.0f}, {0, 1.0f});
+    tagObject(scene, objects, first, OID_FLOOR, MAT_BRICK, "石砖地面(接影面)");
+    first = scene.triangles.size();
     addQuad(scene, {-14.0f, 7.0f, 13.5f}, {26.0f, 7.0f, 13.5f}, {26.0f, FLOOR_Y, 13.5f}, {-14.0f, FLOOR_Y, 13.5f},
             MAT_BRICK, {0, 0}, {1.4f, 0}, {1.4f, 0.9f}, {0, 0.9f});
+    tagObject(scene, objects, first, OID_BACK_WALL, MAT_BRICK, "后墙");
 
     // ---- 7.3 点光源（暖色点光源位置；暖色系数由 shade() 模块实现）----
     scene.light = cfg.light;
@@ -702,9 +804,15 @@ Scene buildScene() {
     const Mat4 jadeRot   = rotateFromTo4(Vec3{0.0f, 0.0f, 1.0f}, unit(Vec3{MIRROR_CENTER.x - JADE_CENTER.x, 0.0f, MIRROR_CENTER.z - JADE_CENTER.z}));
     const Mat4 jadeModel = modelMatrix(JADE_POS, Vec3{1.0f, 1.0f, 1.0f}, jadeRot);
     std::string usedDing, usedJar, usedJade;
+    first = scene.triangles.size();
     bool okDing = loadExhibit(OBJ_DING, MAT_BRONZE, dingModel, "青铜鼎", scene, usedDing);
+    tagObject(scene, objects, first, OID_DING, MAT_BRONZE, "青铜鼎(OBJ)");
+    first = scene.triangles.size();
     bool okJar  = loadExhibit(OBJ_JAR,  MAT_POTTERY, jarModel, "陶罐 A", scene, usedJar);
+    tagObject(scene, objects, first, OID_JAR_A, MAT_POTTERY, "陶罐A(OBJ)");
+    first = scene.triangles.size();
     bool okJade = loadExhibit(OBJ_JADE, MAT_JADE, jadeModel, "玉器 B", scene, usedJade);
+    tagObject(scene, objects, first, OID_JADE_B, MAT_JADE, "玉器B(OBJ)");
     if (!okDing || !okJar || !okJade)
         std::cout << "[OBJ] 提示：仓库最初不含正式展品 OBJ，本工程使用 yxj/models/ 下自建的 3 个正式模型；"
                      "缺失项不会用测试三角形冒充展品。\n";
@@ -712,21 +820,25 @@ Scene buildScene() {
     // ---- 7.5 Bézier 曲面一：瓷瓶（可调 nu/nv）----
     const std::string vaseLabel = "瓷瓶";
     const Vec3 vaseTopCenter{VASE_POS.x, VASE_POS.y + VASE_HEIGHT * VASE_SCALE, VASE_POS.z};
+    first = scene.triangles.size();
     const int vaseTris = addRevolvedBezier(scene, VASE_PROFILE, Vec2{VASE_POS.x, VASE_POS.z},
                                            VASE_SCALE, VASE_SCALE, VASE_POS.y, cfg.vaseNu, cfg.vaseNv, MAT_PORCELAIN);
     // 瓶口封盖（避免俯视时看到内部空洞）
     addDisc(scene, vaseTopCenter, Vec3{0, 1, 0}, VASE_TOP_RADIUS * VASE_SCALE, 28, MAT_PORCELAIN);
+    tagObject(scene, objects, first, OID_VASE, MAT_PORCELAIN, "瓷瓶(Bézier+瓶口封盖)");
     std::cout << "[Bézier] " << vaseLabel << "（材质 " << MAT_PORCELAIN << "，位于 (" << VASE_POS.x << ", "
               << VASE_POS.y << ", " << VASE_POS.z << ")，缩放 " << VASE_SCALE << "）: 4 段圆弧 × 3 段母线 = 12 张曲面片，"
               << "nu=" << cfg.vaseNu << ", nv=" << cfg.vaseNv << " -> " << vaseTris << " 个三角形\n";
 
     // ---- 7.6 Bézier 曲面二：展台（可调 nu/nv，3 个鼓形台座）----
-    struct StandPlacement { StandSpec spec; const char* name; };
+    struct StandPlacement { StandSpec spec; const char* name; int objectId; };
     const StandPlacement stands[] = {
-        {DING_STAND, "青铜鼎展台"}, {VASE_STAND, "瓷瓶展台"}, {MIRROR_STAND, "古镜展台"}
+        {DING_STAND, "青铜鼎展台", OID_STAND_DING}, {VASE_STAND, "瓷瓶展台", OID_STAND_VASE},
+        {MIRROR_STAND, "古镜展台", OID_STAND_MIRROR}
     };
     int standTrisTotal = 0;
     for (const StandPlacement& s : stands) {
+        first = scene.triangles.size();
         // 母线局部 yUnit∈[0,1]（0 顶、1 底）映射到世界：y = topY - yUnit * height
         const float yScale = -s.spec.height;
         const float yOffset = s.spec.center.y;
@@ -734,6 +846,7 @@ Scene buildScene() {
                                         s.spec.radiusScale, yScale, yOffset, cfg.standNu, cfg.standNv, MAT_WOOD);
         addDisc(scene, {s.spec.center.x, s.spec.center.y, s.spec.center.z}, Vec3{0, 1, 0},
                 STAND_TOP_RADIUS * s.spec.radiusScale, 32, MAT_WOOD);
+        tagObject(scene, objects, first, s.objectId, MAT_WOOD, std::string(s.name) + "(Bézier+顶盖)");
         standTrisTotal += t;
         std::cout << "[Bézier] 展台 " << s.name << "（材质 " << MAT_WOOD << "，中心 x=" << s.spec.center.x
                   << ", z=" << s.spec.center.z << "，顶面 y=" << s.spec.center.y << "，高 " << s.spec.height
@@ -766,7 +879,9 @@ Scene buildScene() {
 
     // ---- 7.8 B 区：可移动挡光展台（位置可配置，默认正好挡在 光源→P 的连线上）----
     const Vec3 blockerCenter{cfg.blockerX, FLOOR_Y + BLOCKER_HALF.y, BLOCKER_Z};
+    first = scene.triangles.size();
     addBox(scene, blockerCenter, BLOCKER_HALF, MAT_BLOCKER);
+    tagObject(scene, objects, first, OID_BLOCKER, MAT_BLOCKER, "B区挡光台");
     std::cout << "[B区][实验二] 接影点 P=(" << RECEIVER_P.x << ", " << RECEIVER_P.y << ", " << RECEIVER_P.z
               << ")（地面材质 " << MAT_BRICK << "，对相机停靠点2 (4,0,0) 可见）\n";
     std::cout << "[B区][实验二] 挡光展台 中心=(" << blockerCenter.x << ", " << blockerCenter.y << ", " << blockerCenter.z
@@ -776,7 +891,9 @@ Scene buildScene() {
 
     // ---- 7.9 C 区：古镜（金属镜面圆盘）+ 陶罐 A / 玉器 B 光路日志 ----
     const Vec3 mNormal = mirrorNormal();
+    first = scene.triangles.size();
     addDisc(scene, MIRROR_CENTER, mNormal, MIRROR_RADIUS, 48, MAT_MIRROR);
+    tagObject(scene, objects, first, OID_MIRROR, MAT_MIRROR, "古镜镜面");
     std::cout << "[C区][实验三] 古镜 中心=(" << MIRROR_CENTER.x << ", " << MIRROR_CENTER.y << ", " << MIRROR_CENTER.z
               << ") 半径=" << MIRROR_RADIUS << " 法线=(" << mNormal.x << ", " << mNormal.y << ", " << mNormal.z
               << ") 材质=" << MAT_MIRROR << "\n";
@@ -802,6 +919,7 @@ Scene buildScene() {
     // ---- 7.11 汇总 ----
     std::cout << "[Scene] 点光源 light=(" << scene.light.x << ", " << scene.light.y << ", " << scene.light.z
               << ")；三角形总数=" << scene.triangles.size() << "\n";
+    reportObjects(scene, objects);
     std::cout << "[Scene] 第 1 个三角形=A 区壁画 ABC（A(-1.1,0.5,1.5) B(1.1,0.5,3.5) C(1.1,-0.5,3.5)，"
                  "UV A(0,0) B(1,0) C(1,1)），AB 边保留给实验一\n";
     std::cout << "================================================================\n";
