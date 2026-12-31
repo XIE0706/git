@@ -39,7 +39,7 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation Condition="'$(Configuration)'=='Release'">false</GenerateDebugInformation>
       <GenerateDebugInformation Condition="'$(Configuration)'=='Debug'">true</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;ole32.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -47,6 +47,10 @@
     <ClInclude Include="shared\RasterTools.h" />
     <ClCompile Include="app\Main.cpp" />
     <ClCompile Include="app\ShadowCheck.cpp" />
+    <ClInclude Include="shared\Resources.h" />
+    <ClInclude Include="app\Jar.h" />
+    <ClCompile Include="app\Jar.cpp" />
+    <ClCompile Include="Resources.cpp" />
     <ClCompile Include="Camera.cpp" />
     <ClCompile Include="ClipTexture.cpp" />
     <ClCompile Include="Raster.cpp" />
@@ -58,6 +62,8 @@
     <ClCompile Include="..\xrx\Lighting.cpp" Condition="Exists('..\xrx\Lighting.cpp')" />
     <ClCompile Include="demo\RayTrace.cpp" Condition="!Exists('..\chaos\RayTrace.cpp')" />
     <ClCompile Include="..\chaos\RayTrace.cpp" Condition="Exists('..\chaos\RayTrace.cpp')" />
+    <Image Include="assets\textures\cranes.png" />
+    <Image Include="assets\textures\limestone.png" />
     <None Include="README.md" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
