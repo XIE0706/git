@@ -1,4 +1,4 @@
-#include "Museum.h"
+﻿#include "../mzj/shared/Museum.h"
 #include <chrono>
 #include <iomanip>
 #include <iostream>
@@ -60,9 +60,9 @@ Vec4Draft transformDraft(const Mat4Draft& matrix, Vec3 point) {
     };
 }
 
-[[maybe_unused]] bool computeLightViewProjDraft(ShadowMapDraft& map, Vec3 lightPosition,
-                                                 Vec3 target, float nearPlane, float farPlane,
-                                                 float fovY, int width, int height) {
+bool computeLightViewProjDraft(ShadowMapDraft& map, Vec3 lightPosition,
+                              Vec3 target, float nearPlane, float farPlane,
+                              float fovY, int width, int height) {
     if (width <= 0 || height <= 0 || nearPlane <= 0.f || farPlane <= nearPlane
         || fovY <= 0.f || fovY >= 3.14159265f) return false;
 
@@ -116,9 +116,9 @@ Vec4Draft transformDraft(const Mat4Draft& matrix, Vec3 point) {
     return true;
 }
 
-[[maybe_unused]] OcclusionDraftResult isOccludedDraft(Vec3 worldPoint,
-                                                      const ShadowMapDraft& map,
-                                                      float bias = kDraftShadowBias) {
+OcclusionDraftResult isOccludedDraft(Vec3 worldPoint,
+                                     const ShadowMapDraft& map,
+                                     float bias = kDraftShadowBias) {
     OcclusionDraftResult result{};
     if (!map.projectionReady || !map.mapReady || map.width <= 0 || map.height <= 0
         || map.depth.size() != std::size_t(map.width) * std::size_t(map.height)) return result;
@@ -131,8 +131,10 @@ Vec4Draft transformDraft(const Mat4Draft& matrix, Vec3 point) {
     if (ndcX < -1.f || ndcX > 1.f || ndcY < -1.f || ndcY > 1.f
         || lightDepth < 0.f || lightDepth > 1.f) return result;
 
-    const int x = std::clamp(int((ndcX * 0.5f + 0.5f) * map.width), 0, map.width - 1);
-    const int y = std::clamp(int((0.5f - ndcY * 0.5f) * map.height), 0, map.height - 1);
+    const int rawX = int((ndcX * 0.5f + 0.5f) * map.width);
+    const int rawY = int((0.5f - ndcY * 0.5f) * map.height);
+    const int x = rawX < 0 ? 0 : (rawX >= map.width ? map.width - 1 : rawX);
+    const int y = rawY < 0 ? 0 : (rawY >= map.height ? map.height - 1 : rawY);
     const float shadowDepth = map.depth[std::size_t(y) * std::size_t(map.width) + std::size_t(x)];
     if (!std::isfinite(shadowDepth)) return result;
 
@@ -196,7 +198,7 @@ struct Experiment2Record {
     std::string note = "pending measurements and interfaces";
 };
 
-[[maybe_unused]] std::string formatExperiment2Record(const Experiment2Record& record) {
+std::string formatExperiment2Record(const Experiment2Record& record) {
     std::ostringstream out;
     out << std::fixed << std::setprecision(4) << "Experiment2"
         << " object=" << (record.objectId >= 0 ? std::to_string(record.objectId) : "pending")
